@@ -14,4 +14,3 @@ class Triangle_Collider(Collider):
         self.p1 = p1
         self.p2 = p2
         self.p3 = p3
-        self.normal = ((self.p2 - self.p1).cro)
