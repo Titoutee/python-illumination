@@ -1,16 +1,16 @@
 import numpy as np
+from .mesh import Mesh
 from abc import abstractmethod
+from dataclasses import dataclass
 
 
+@dataclass
 class Collider:
-    def __init__(self, assigned_primitive, center):
-        self.assigned_primitive = assigned_primitive
-        self.center = center
+    mesh: Mesh | None = None
+
+    def display(self, source, ax=None):
+        self.mesh.display(source, ax)
 
     @abstractmethod
     def intersect(self, ray_origin, ray_direction):
-        pass
-
-    @abstractmethod
-    def get_normal(self, hit_point):
         pass
