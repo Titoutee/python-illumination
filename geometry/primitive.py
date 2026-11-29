@@ -1,21 +1,9 @@
-import numpy as np
 from dataclasses import dataclass
 from .collider import Collider
-from abc import abstractmethod
 from utils.vec3 import vec3
 import matplotlib.pyplot as plt
 
 def figure():
-    """
-    Create and configure a new 3D figure with standard settings.
-
-    Returns:
-    --------
-    fig : matplotlib Figure
-        The created figure
-    ax : matplotlib 3D Axes
-        The 3D axes
-    """
     fig = plt.figure(figsize=(10, 8))
     ax = fig.add_subplot(111, projection='3d')
     ax.set_xlabel('X')
@@ -31,7 +19,16 @@ class Primitive:
     collider_list: list[Collider]
 
     def display(self, source: vec3):
-        fig, ax = figure()
+        _, _ = figure()
         for col in self.collider_list:
             col.display(source)
         plt.show()
+
+    def __add__(self, other: "Primitive"):
+        """Addition de deux objets 3D sous forme de Primitive avec conservation des matériaux"""
+        return Primitive(self.material, self.collider_list + other.collider_list)
+
+    def tessellate(self, resolution: int):
+        """Tesselle tous les colliders de l'objet"""
+        for col in self.collider_list:
+            col.tessellate(resolution)

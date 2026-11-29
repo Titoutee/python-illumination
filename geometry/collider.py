@@ -14,3 +14,8 @@ class Collider:
     @abstractmethod
     def intersect(self, ray_origin, ray_direction):
         pass
+
+    def tessellate(self, resolution: int):
+        """Tesselle le collider en utilisant la résolution spécifiée"""
+        if self.mesh is not None:
+            self.mesh = self.mesh.tessellate(resolution)

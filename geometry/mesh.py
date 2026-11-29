@@ -4,7 +4,6 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 
 from utils.vec3 import vec3
-from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 MATERIALS = {
@@ -70,15 +69,23 @@ class Mesh:
         )
 
     def tessellate(self, max_area: float):
-        """Subdivision les triangles jusqu'à obtenir l'aire la plus petite supérieure à max_area, en héritant le matériau"""
+        """Subdivise les triangles jusqu'à ce que leur aire soit inférieure ou égale à max_area."""
         vertices = self.vertices.tolist()
         triangles = self.triangles.tolist()
-        materials = self.materials.tolist()
+        materials = self.materials
 
         while 1:
             new_triangles, new_materials = [], [] # iterative
             mid_cache = {}
             subdivided = False
+
+            triangle_indices = np.asarray(triangles, dtype=int).reshape(-1, 3)
+            if len(triangle_indices):
+                current_vertices = np.asarray(vertices)
+                A, B, C = (current_vertices[triangle_indices[:, i]] for i in range(3))
+                areas = 0.5 * np.linalg.norm(np.cross(B - A, C - A), axis=1)
+            else:
+                areas = np.empty(0)
 
             def get_mid(i1: int, i2: int):
                 key = (i1, i2) if i1 < i2 else (i2, i1)
@@ -88,8 +95,8 @@ class Mesh:
                     mid_cache[key] = len(vertices) - 1 # pointe vers le sommet précédent
                 return mid_cache[key]
 
-            for (iA, iB, iC), mat, i in enumerate(zip(triangles, materials)):
-                if self.areas[i] > max_area:
+            for (iA, iB, iC), mat, area in zip(triangles, materials, areas):
+                if area > max_area:
                     subdivided = True
                     iAB, iBC, iCA = get_mid(iA, iB), get_mid(iB, iC), get_mid(iC, iA)
                     new_triangles.extend([[iA, iAB, iCA], [iAB, iB, iBC], [iCA, iBC, iC], [iAB, iBC, iCA]])
