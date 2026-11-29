@@ -17,32 +17,6 @@ MATERIALS = {
     7: "Toit (+Z)",
 }
 
-def set_axes_equal(ax):
-    # Get current data limits
-    x_min, x_max = ax.get_xlim()
-    y_min, y_max = ax.get_ylim()
-    z_min, z_max = ax.get_zlim()
-
-    # Calculate the range for each axis
-    x_range = x_max - x_min
-    y_range = y_max - y_min
-    z_range = z_max - z_min
-
-    # Find the maximum range
-    max_range = max(x_range, y_range, z_range)
-
-    # Calculate centers
-    x_center = (x_max + x_min) / 2
-    y_center = (y_max + y_min) / 2
-    z_center = (z_max + z_min) / 2
-
-    # Set limits with equal range around center
-    ax.set_xlim(x_center - max_range/2, x_center + max_range/2)
-    ax.set_ylim(y_center - max_range/2, y_center + max_range/2)
-    ax.set_zlim(z_center - max_range/2, z_center + max_range/2)
-
-    ax.set_box_aspect([1, 1, 1])
-
 @dataclass
 class Mesh:
     """ Représente un objet 3D sous la forme de sommets (N, 3) et de triangles (M, 3), en utilisant le décorateur @dataclass pour s'éviter la définition de classe pénible de python par défaut """
@@ -136,6 +110,7 @@ class Mesh:
     def shift(self, dx: float, dy: float, dz: float) -> "Mesh":
         m = self.copy()
         m.vertices += np.array([dx, dy, dz], dtype=float)
+        return m
 
     def resize(self, sx: float, sy: float, sz: float) -> "Mesh":
         m = self.copy()
@@ -179,41 +154,55 @@ class Mesh:
     
     @classmethod
     def from_files(
-    Mesh,
-    sommets_path: str,
-    triangles_path: str,
-    material_id: int = 2,
-    one_based: bool = True,
-    name: str = "PartDieu",
-) -> "Mesh":
+        cls,
+        sommets_path: str | Path,
+        triangles_path: str | Path,
+        material_id: int = 2,
+        one_based: bool | None = True,
+        name: str = "PartDieu",
+    ) -> "Mesh":
         """Charge Sommets et Triangles depuis deux fichiers séparés."""
 
-        sommets = Mesh._load_array(sommets_path).astype(float).reshape(-1, 3)
-        raw_tris = Mesh._load_array(triangles_path).astype(int)
-        
-        if raw_tris.ndim != 2 or raw_tris.shape[1] not in (3, 4): # Considering each line is the same shape
+        sommets = np.asarray(cls._load_array(sommets_path), dtype=float)
+        if sommets.ndim != 2 or sommets.shape[1] != 3:
+            raise ValueError(f"Expected vertices with 3 columns, got shape {sommets.shape}")
+        if not np.isfinite(sommets).all():
+            raise ValueError("Vertex coordinates must be finite")
+
+        raw_tris = np.asarray(cls._load_array(triangles_path))
+        if raw_tris.ndim != 2 or raw_tris.shape[1] not in (3, 4):
             raise ValueError(f"Expected triangles with 3 or 4 columns, got shape {raw_tris.shape}")
+        if not np.isfinite(raw_tris).all() or not np.equal(raw_tris, np.floor(raw_tris)).all():
+            raise ValueError("Triangle indices and material IDs must be finite integers")
+        raw_tris = raw_tris.astype(int)
 
         triangles = raw_tris[:, :3].copy()
 
         # Auto-detect 1-based (MATLAB) vs 0-based (Python) indexing if not specified
         if one_based is None:
-            one_based = (triangles.min() >= 1) and (triangles.max() == len(sommets))
+            if triangles.size == 0:
+                one_based = False
+            elif triangles.min() == 0:
+                one_based = False
+            elif triangles.max() == len(sommets):
+                one_based = True
+            else:
+                raise ValueError("Cannot infer triangle indexing; specify one_based explicitly")
         if one_based:
             triangles -= 1
 
-        if triangles.min() < 0 or triangles.max() >= len(sommets):
+        if triangles.size and (triangles.min() < 0 or triangles.max() >= len(sommets)):
             raise IndexError(
                 f"Triangle indices [{triangles.min()}, {triangles.max()}] out of bounds for {len(sommets)} vertices."
             )
 
         # Use 4th column as material IDs if present, otherwise fill with default material_id
-        if raw_tris.shape == 4:
+        if raw_tris.shape[1] == 4:
             material_ids = raw_tris[:, 3].copy()
         else:
             material_ids = np.full(len(triangles), material_id, dtype=int)
 
-        return Mesh(
+        return cls(
             vertices=sommets,
             triangles=triangles,
             materials=material_ids,
