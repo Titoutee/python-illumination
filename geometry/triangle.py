@@ -1,12 +1,14 @@
 import numpy as np
 from utils.vec3 import vec3
 import matplotlib.pyplot as plt
+import math
 
 def triangle_normal(A: vec3, B: vec3, C: vec3):
     AB = B - A
     AC = C - A
     normale = AB.cross(AC)
-    return normale / np.linalg.norm(normale)
+    norm = math.sqrt(normale.x**2 + normale.y**2 + normale.z**2)
+    return normale / norm
 
 def triangle_intersect_line(A: vec3, B: vec3, C: vec3, P1: vec3, P2: vec3):
     test = False
@@ -24,11 +26,11 @@ def triangle_intersect_line(A: vec3, B: vec3, C: vec3, P1: vec3, P2: vec3):
 
             # Check if intersection point is inside triangle
             # (point is inside if it's "to the left" of all edges)
-            if (np.dot(N, np.cross(B - A, I - A)) >= 0 and
-                np.dot(N, np.cross(C - B, I - B)) >= 0 and
-                np.dot(N, np.cross(A - C, I - C)) >= 0):
+            if (N.dot((B - A).cross(I - A)) >= 0 and
+                N.dot((C - B).cross(I - B)) >= 0 and
+                N.dot((A - C).cross(I - C)) >= 0):
                 test = True
-
+            
     return test, I
 
 def triangle_gravity(A: vec3, B: vec3, C: vec3):

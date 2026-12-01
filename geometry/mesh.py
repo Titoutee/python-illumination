@@ -2,7 +2,7 @@ from dataclasses import dataclass
 import numpy as np
 from pathlib import Path
 import matplotlib.pyplot as plt
-
+from .triangle import triangle_intersect_line
 from utils.vec3 import vec3
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
@@ -55,15 +55,15 @@ class Mesh:
         (self.vertices[A], self.vertices[B], self.vertices[C])
     def __add__(self, other: Mesh):
         """Addition d'objets 3D sous forme de Mesh avec conservation des matériaux"""
-        if len(self.vertices == 0):
+        if len(self.vertices) == 0:
             return other.copy()
-        if len(other.vertices == 0):
+        if len(other.vertices) == 0:
             return self.copy()
 
         offset = len(self.vertices)
         return Mesh(
             vertices=np.vstack([self.vertices, other.vertices]),
-            triangles=np.vstack([self.triangles, other.triangles]), # Add + offset
+            triangles=np.vstack([self.triangles, other.triangles + offset]), # Add + offset
             materials=np.concatenate([self.materials, other.materials]),
             name=f"{self.name}+{other.name}",
         )
@@ -112,7 +112,7 @@ class Mesh:
         return Mesh(np.array(vertices), np.array(triangles), np.array(materials), self.name)
         
     def copy(self) -> "Mesh":
-        return Mesh(self.vertices.copy(), self.triangles.copy(), self.name)
+        return Mesh(self.vertices.copy(), self.triangles.copy(), self.materials.copy(), self.name)
 
     def shift(self, dx: float, dy: float, dz: float) -> "Mesh":
         m = self.copy()
@@ -123,15 +123,61 @@ class Mesh:
         m = self.copy()
         m.vertices *= np.array([sx, sy, sz], dtype=float)
         return m
+
+    def compute_shadows(self, source: vec3, epsilon: float = 1e-5) -> np.ndarray:
+        num_triangles = len(self.triangles)
+        in_shadow = np.zeros(num_triangles, dtype=bool)
+
+        centers = self.centers
+        normals = self.normals
+
+        tri_verts = [
+            (
+                vec3(*self.vertices[t[0]]),
+                vec3(*self.vertices[t[1]]),
+                vec3(*self.vertices[t[2]]),
+            )
+            for t in self.triangles
+        ]
+
+        for i in range(num_triangles):
+            
+            n_vec = vec3(*normals[i])
+            c_vec = vec3(*centers[i])
+
+            P1 = c_vec + n_vec * epsilon
+            to_light = source - P1
+
+            if n_vec.dot(to_light) <= 0:
+                in_shadow[i] = True
+                continue
+
+            for j in range(num_triangles):
+                if i == j: # Avoid the same triangle
+                    continue
+
+                A, B, C = tri_verts[j]
+                hit, _ = triangle_intersect_line(A, B, C, P1, source)
+
+                if hit:
+                    in_shadow[i] = True
+                    break
+
+        return in_shadow
     
     def display(self, source: vec3, ax=None):
         if ax is None:
             ax = plt.gca()
 
+
+        # Compute shadows before rendering
+        shadows = self.compute_shadows(source)
+
         # Create triangle collection with colors
         verts = [[self.vertices[t[0]], self.vertices[t[1]], self.vertices[t[2]]] for t in self.triangles]
+        face_colors = ['#3a404a' if is_shadow else '#d8dce3' for is_shadow in shadows]
         collection = Poly3DCollection(verts,
-                                       edgecolors='k', linewidths=0.1, alpha=0.9)
+                                       edgecolors='k', linewidths=0.1, alpha=0.9, facecolors=face_colors)
         ax.add_collection(collection)
     
         # Display light source
