@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 from geometry.mesh import Mesh
 import warnings
 import numpy as np
+from numba import njit, prange
 
 warnings.simplefilter("error", RuntimeWarning)
 np.seterr(all="raise")
@@ -15,5 +16,6 @@ if __name__ == "__main__":
     plane = Plane(1, 4, 4)
     scene = Scene(1, Mesh.from_files("sommets.mat", "triangles.mat"))
     scene = scene + plane
-    #scene.tessellate(100)
+    print("Tessellating scene with resolution 1000...")
+    scene.tessellate(10)
     scene.display(source)

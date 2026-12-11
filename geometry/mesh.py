@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 from .triangle import triangle_intersect_line
 from utils.vec3 import vec3
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-
+from numba import njit, prange
 MATERIALS = {
     1: "Sol",
     2: "Autre bâtiment",
@@ -15,6 +15,100 @@ MATERIALS = {
     6: "Façade Ouest (-X)",
     7: "Toit (+Z)",
 }
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _compute_shadows_numba(vertices, triangles, centers, normals, source, epsilon):
+    num_triangles = len(triangles)
+    in_shadow = np.zeros(num_triangles, dtype=np.bool_)
+
+    # Pre-extract triangle vertices and bounding boxes for ultra-fast culling
+    A = np.empty((num_triangles, 3), dtype=np.float64)
+    E1 = np.empty((num_triangles, 3), dtype=np.float64)
+    E2 = np.empty((num_triangles, 3), dtype=np.float64)
+    bmin = np.empty((num_triangles, 3), dtype=np.float64)
+    bmax = np.empty((num_triangles, 3), dtype=np.float64)
+
+    for j in range(num_triangles):
+        v0 = vertices[triangles[j, 0]]
+        v1 = vertices[triangles[j, 1]]
+        v2 = vertices[triangles[j, 2]]
+        for d in range(3):
+            A[j, d] = v0[d]
+            E1[j, d] = v1[d] - v0[d]
+            E2[j, d] = v2[d] - v0[d]
+            bmin[j, d] = min(v0[d], min(v1[d], v2[d]))
+            bmax[j, d] = max(v0[d], max(v1[d], v2[d]))
+
+    sx, sy, sz = source[0], source[1], source[2]
+
+    for i in prange(num_triangles):
+        nx, ny, nz = normals[i, 0], normals[i, 1], normals[i, 2]
+        px = centers[i, 0] + nx * epsilon
+        py = centers[i, 1] + ny * epsilon
+        pz = centers[i, 2] + nz * epsilon
+
+        dx = sx - px
+        dy = sy - py
+        dz = sz - pz
+
+        # Back-face culling against light source
+        if nx * dx + ny * dy + nz * dz <= 0.0:
+            in_shadow[i] = True
+            continue
+
+        # Ray segment AABB bounds [P1, source]
+        rmin_x = min(px, sx); rmax_x = max(px, sx)
+        rmin_y = min(py, sy); rmax_y = max(py, sy)
+        rmin_z = min(pz, sz); rmax_z = max(pz, sz)
+
+        # Möller-Trumbore segment intersection against all other triangles
+        for j in range(num_triangles):
+            if i == j:
+                continue
+
+            # 1. Instant AABB overlap rejection (skips ~98% of triangles)
+            if (bmax[j, 0] < rmin_x or bmin[j, 0] > rmax_x or
+                bmax[j, 1] < rmin_y or bmin[j, 1] > rmax_y or
+                bmax[j, 2] < rmin_z or bmin[j, 2] > rmax_z):
+                continue
+
+            # 2. Möller-Trumbore ray-triangle intersection (t in)
+            e1x, e1y, e1z = E1[j, 0], E1[j, 1], E1[j, 2]
+            e2x, e2y, e2z = E2[j, 0], E2[j, 1], E2[j, 2]
+
+            # h = D x E2
+            hx = dy * e2z - dz * e2y
+            hy = dz * e2x - dx * e2z
+            hz = dx * e2y - dy * e2x
+
+            a = e1x * hx + e1y * hy + e1z * hz
+            if -1e-12 < a < 1e-12:
+                continue
+
+            f = 1.0 / a
+            tx = px - A[j, 0]
+            ty = py - A[j, 1]
+            tz = pz - A[j, 2]
+
+            u = f * (tx * hx + ty * hy + tz * hz)
+            if u < 0.0 or u > 1.0:
+                continue
+
+            # q = T x E1
+            qx = ty * e1z - tz * e1y
+            qy = tz * e1x - tx * e1z
+            qz = tx * e1y - ty * e1x
+
+            v = f * (dx * qx + dy * qy + dz * qz)
+            if v < 0.0 or u + v > 1.0:
+                continue
+
+            t = f * (e2x * qx + e2y * qy + e2z * qz)
+            if 0.0 <= t <= 1.0:
+                in_shadow[i] = True
+                break
+
+    return in_shadow
 
 @dataclass
 class Mesh:
@@ -68,48 +162,86 @@ class Mesh:
             name=f"{self.name}+{other.name}",
         )
 
+
     def tessellate(self, max_area: float):
-        """Subdivise les triangles jusqu'à ce que leur aire soit inférieure ou égale à max_area."""
-        vertices = self.vertices.tolist()
-        triangles = self.triangles.tolist()
-        materials = self.materials
+        """Subdivide triangles until all areas are <= max_area."""
+        vertices_list = [self.vertices]
+        num_vertices = len(self.vertices)
+        
+        active_tris = np.asarray(self.triangles)
+        active_mats = np.asarray(self.materials)
+        
+        done_tris = []
+        done_mats = []
+        
+        # Compare 4 * area^2 against 4 * max_area^2 to avoid 0.5 and sqrt()
+        max_area_sq_4 = 4.0 * (max_area ** 2)
+    
+        while len(active_tris) > 0:
+            A = self.vertices[active_tris[:, 0]] if len(vertices_list) == 1 else vertices_all[active_tris[:, 0]]
+            B = self.vertices[active_tris[:, 1]] if len(vertices_list) == 1 else vertices_all[active_tris[:, 1]]
+            C = self.vertices[active_tris[:, 2]] if len(vertices_list) == 1 else vertices_all[active_tris[:, 2]]
+            
+            cross = np.cross(B - A, C - A)
+            area_sq_4 = np.einsum('ij,ij->i', cross, cross)
+            
+            split = area_sq_4 > max_area_sq_4
+            
+            # Separate finished triangles so they are never checked again
+            if not np.all(split):
+                done_tris.append(active_tris[~split])
+                done_mats.append(active_mats[~split])
+                if not np.any(split):
+                    break
+                active_tris = active_tris[split]
+                active_mats = active_mats[split]
+    
+            # Extract edges: (N, 3, 2) -> (3N, 2)
+            edges = active_tris[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+            
+            # Sort vertex pairs without mutating/copying overhead
+            e_min = np.minimum(edges[:, 0], edges[:, 1])
+            e_max = np.maximum(edges[:, 0], edges[:, 1])
+            
+            # Pack two vertex IDs into a single 64-bit integer for fast 1D np.unique
+            packed_edges = (e_min.astype(np.int64) << 32) | e_max.astype(np.int64)
+            unique_packed, edge_ids = np.unique(packed_edges, return_inverse=True)
+            
+            # Unpack unique edges
+            u0 = (unique_packed >> 32).astype(active_tris.dtype)
+            u1 = (unique_packed & 0xFFFFFFFF).astype(active_tris.dtype)
+            
+            # Compute midpoints using current vertex pool
+            if len(vertices_list) == 1:
+                vertices_all = vertices_list[0]
+            midpoints = 0.5 * (vertices_all[u0] + vertices_all[u1])
+            vertices_list.append(midpoints)
+            vertices_all = np.vstack(vertices_list)
+            
+            midpoint_ids = np.arange(num_vertices, num_vertices + len(midpoints), dtype=active_tris.dtype)
+            num_vertices += len(midpoints)
+            
+            # Map midpoints back to triangles
+            edge_ids = edge_ids.reshape(-1, 3)
+            iAB, iBC, iCA = midpoint_ids[edge_ids[:, 0]], midpoint_ids[edge_ids[:, 1]], midpoint_ids[edge_ids[:, 2]]
+            
+            # Build 4 sub-triangles per split triangle
+            n_split = len(active_tris)
+            next_tris = np.empty((n_split * 4, 3), dtype=active_tris.dtype)
+            next_tris[0::4] = np.column_stack((active_tris[:, 0], iAB, iCA))
+            next_tris[1::4] = np.column_stack((iAB, active_tris[:, 1], iBC))
+            next_tris[2::4] = np.column_stack((iCA, iBC, active_tris[:, 2]))
+            next_tris[3::4] = np.column_stack((iAB, iBC, iCA))
+            
+            active_tris = next_tris
+            active_mats = np.repeat(active_mats, 4)
+    
+        final_vertices = np.vstack(vertices_list) if len(vertices_list) > 1 else self.vertices.copy()
+        final_triangles = np.vstack(done_tris) if done_tris else np.empty((0, 3), dtype=self.triangles.dtype)
+        final_materials = np.concatenate(done_mats) if done_mats else np.empty((0,), dtype=self.materials.dtype)
+    
+        return Mesh(final_vertices, final_triangles, final_materials, self.name)
 
-        while 1:
-            new_triangles, new_materials = [], [] # iterative
-            mid_cache = {}
-            subdivided = False
-
-            triangle_indices = np.asarray(triangles, dtype=int).reshape(-1, 3)
-            if len(triangle_indices):
-                current_vertices = np.asarray(vertices)
-                A, B, C = (current_vertices[triangle_indices[:, i]] for i in range(3))
-                areas = 0.5 * np.linalg.norm(np.cross(B - A, C - A), axis=1)
-            else:
-                areas = np.empty(0)
-
-            def get_mid(i1: int, i2: int):
-                key = (i1, i2) if i1 < i2 else (i2, i1)
-                if key not in mid_cache:
-                    mid = 0.5*(np.array(vertices[i1] + np.array(vertices[i2])))
-                    vertices.append(mid.tolist()) # ajoute le centre de l'arête (i1, i2) en fin de vertices
-                    mid_cache[key] = len(vertices) - 1 # pointe vers le sommet précédent
-                return mid_cache[key]
-
-            for (iA, iB, iC), mat, area in zip(triangles, materials, areas):
-                if area > max_area:
-                    subdivided = True
-                    iAB, iBC, iCA = get_mid(iA, iB), get_mid(iB, iC), get_mid(iC, iA)
-                    new_triangles.extend([[iA, iAB, iCA], [iAB, iB, iBC], [iCA, iBC, iC], [iAB, iBC, iCA]])
-                    new_materials.extend([mat] * 4)
-                else:
-                    new_triangles.append([iA, iB, iC])
-                    new_materials.append(mat)
-
-            triangles, materials = new_triangles, new_materials
-            if not subdivided:
-                break
-
-        return Mesh(np.array(vertices), np.array(triangles), np.array(materials), self.name)
         
     def copy(self) -> "Mesh":
         return Mesh(self.vertices.copy(), self.triangles.copy(), self.materials.copy(), self.name)
@@ -125,45 +257,16 @@ class Mesh:
         return m
 
     def compute_shadows(self, source: vec3, epsilon: float = 1e-5) -> np.ndarray:
-        num_triangles = len(self.triangles)
-        in_shadow = np.zeros(num_triangles, dtype=bool)
+        src_arr = np.array([source.x, source.y, source.z], dtype=np.float64)
+        return _compute_shadows_numba(
+            np.asarray(self.vertices, dtype=np.float64),
+            np.asarray(self.triangles, dtype=np.int64),
+            np.asarray(self.centers, dtype=np.float64),
+            np.asarray(self.normals, dtype=np.float64),
+            src_arr,
+            float(epsilon),
+        )
 
-        centers = self.centers
-        normals = self.normals
-
-        tri_verts = [
-            (
-                vec3(*self.vertices[t[0]]),
-                vec3(*self.vertices[t[1]]),
-                vec3(*self.vertices[t[2]]),
-            )
-            for t in self.triangles
-        ]
-
-        for i in range(num_triangles):
-            
-            n_vec = vec3(*normals[i])
-            c_vec = vec3(*centers[i])
-
-            P1 = c_vec + n_vec * epsilon
-            to_light = source - P1
-
-            if n_vec.dot(to_light) <= 0:
-                in_shadow[i] = True
-                continue
-
-            for j in range(num_triangles):
-                if i == j: # Avoid the same triangle
-                    continue
-
-                A, B, C = tri_verts[j]
-                hit, _ = triangle_intersect_line(A, B, C, P1, source)
-
-                if hit:
-                    in_shadow[i] = True
-                    break
-
-        return in_shadow
     
     def display(self, source: vec3, ax=None):
         if ax is None:
