@@ -16,6 +16,7 @@ if __name__ == "__main__":
     plane = Plane(1, 4, 4)
     scene = Scene(1, Mesh.from_files("sommets.mat", "triangles.mat"))
     scene = scene + plane
-    print("Tessellating scene with resolution 1000...")
-    scene.tessellate(10)
+    res = 10 
+    print(f"Tessellating scene with resolution {res}...")
+    scene.tessellate(res)
     scene.display(source)

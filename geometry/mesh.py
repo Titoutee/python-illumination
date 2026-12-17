@@ -6,6 +6,7 @@ from .triangle import triangle_intersect_line
 from utils.vec3 import vec3
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numba import njit, prange
+
 MATERIALS = {
     1: "Sol",
     2: "Autre bâtiment",
