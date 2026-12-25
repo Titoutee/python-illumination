@@ -18,11 +18,21 @@ class Primitive:
     material: int
     collider_list: list[Collider]
 
-    def display(self, source: vec3):
-        _, _ = figure()
+    def display(self, source: vec3, irradiances):
+        ax = figure()[1]
+        
         for col in self.collider_list:
-            col.display(source)
+            col.display(source, ax, irradiances)
+
+        ax.set_aspect("equal")
         plt.show()
+
+    def eclairement(self, source, eeg, eed):
+        eclairements = []
+        for col in self.collider_list:
+            eclairements.extend(col.eclairement(source, eeg, eed))
+
+        return eclairements
 
     def __add__(self, other: "Primitive"):
         """Addition de deux objets 3D sous forme de Primitive avec conservation des matériaux"""

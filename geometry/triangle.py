@@ -48,7 +48,41 @@ def display_triangle(A, B, C, ax=None):
     G = triangle_gravity(A, B, C)
     H = triangle_normal(A, B, C)
 
-    # Scale normal to 30% of edge length for visibility
-    H = H * np.linalg.norm(A - B) * 0.3
-
     ax.quiver(G[0], G[1], G[2], H[0], H[1], H[2], color='red', arrow_length_ratio=0.1)
+
+
+def calcul_eclairement_triangle(A: vec3, B: vec3, C: vec3, source: vec3):
+    """
+    Calculate normalized direct lighting for a triangle.
+
+    Parameters:
+    -----------
+    A, B, C : array-like, shape (3,)
+        Coordinates of the three vertices
+    source : array-like, shape (3,)
+        Light source coordinates
+
+    Returns:
+    --------
+    E : float
+        Normalized lighting value (0 to 1)
+        E = max(0, cos(θ)) where θ is the angle between normal and light direction
+    """
+
+    # Calculate triangle centroid
+    G = triangle_gravity(A, B, C)
+
+    # Vector from centroid to source
+    vecteur_rayon = source - G
+    d = vecteur_rayon.length()
+
+    # Triangle normal (unit vector)
+    normale = triangle_normal(A, B, C)
+
+    # Cosine of angle between normal and light ray
+    costheta = vecteur_rayon.dot(normale) / d
+
+    # Normalized lighting (no negative values)
+    E = max(0, costheta)
+
+    return E

@@ -2,10 +2,13 @@ from dataclasses import dataclass
 import numpy as np
 from pathlib import Path
 import matplotlib.pyplot as plt
-from .triangle import triangle_intersect_line
+from .triangle import triangle_intersect_line, calcul_eclairement_triangle
 from utils.vec3 import vec3
+import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numba import njit, prange
+
 
 MATERIALS = {
     1: "Sol",
@@ -53,10 +56,15 @@ def _compute_shadows_numba(vertices, triangles, centers, normals, source, epsilo
         dz = sz - pz
 
         # Back-face culling against light source
-        if nx * dx + ny * dy + nz * dz <= 0.0:
+        dot_nd = nx * dx + ny * dy + nz * dz
+        if dot_nd <= 0.0:
             in_shadow[i] = True
             continue
 
+        inv_dist = 1.0 / np.sqrt(dx * dx + dy * dy + dz * dz)
+        dx *= inv_dist
+        dy *= inv_dist
+        dz *= inv_dist
         # Ray segment AABB bounds [P1, source]
         rmin_x = min(px, sx); rmax_x = max(px, sx)
         rmin_y = min(py, sy); rmax_y = max(py, sy)
@@ -105,7 +113,7 @@ def _compute_shadows_numba(vertices, triangles, centers, normals, source, epsilo
                 continue
 
             t = f * (e2x * qx + e2y * qy + e2z * qz)
-            if 0.0 <= t <= 1.0:
+            if t > 0.0:
                 in_shadow[i] = True
                 break
 
@@ -147,7 +155,8 @@ class Mesh:
 
     def coords_of_triangle(self, triangle):
         (A, B, C) = triangle
-        (self.vertices[A], self.vertices[B], self.vertices[C])
+        return (self.vertices[A], self.vertices[B], self.vertices[C])
+
     def __add__(self, other: Mesh):
         """Addition d'objets 3D sous forme de Mesh avec conservation des matériaux"""
         if len(self.vertices) == 0:
@@ -163,6 +172,12 @@ class Mesh:
             name=f"{self.name}+{other.name}",
         )
 
+    def vertices_coords(self, idxA, idxB, idxC):
+        A = self.vertices[idxA]
+        B = self.vertices[idxB]
+        C = self.vertices[idxC]
+
+        return (A, B, C)
 
     def tessellate(self, max_area: float):
         """Subdivide triangles until all areas are <= max_area."""
@@ -268,27 +283,75 @@ class Mesh:
             float(epsilon),
         )
 
-    
-    def display(self, source: vec3, ax=None):
-        if ax is None:
-            ax = plt.gca()
-
-
-        # Compute shadows before rendering
+    def eclairement(self, source: vec3, eeg: float, eed: float) -> np.ndarray:
+        """Calcule l'éclairement global calibré (W/m²) pour chaque triangle du mesh."""
+        src_arr = np.array([source.x, source.y, source.z], dtype=np.float64)
+        # 1. Nuit (soleil sous l'horizon)
+        if src_arr[2] <= 0.0:
+            return np.zeros(len(self.triangles), dtype=np.float64)
+        # 2. Facteur d'étalonnage via un triangle horizontal de référence (normale =)
+        sun_dist = np.linalg.norm(src_arr)
+        E_hor = src_arr[2] / sun_dist
+        if E_hor <= 1e-6:
+            return np.zeros(len(self.triangles), dtype=np.float64)
+        factor = max(0.0, eeg - eed) / E_hor
+        # 3. Éclairement direct relatif (cos theta) pour chaque triangle
+        rays = src_arr - self.centers
+        dists = np.linalg.norm(rays, axis=1, keepdims=True)
+        cos_theta = np.sum(self.normals * (rays / dists), axis=1)
+        E_td = np.maximum(0.0, cos_theta)
+        # 4. Application des ombres et de la calibration + diffus
         shadows = self.compute_shadows(source)
+        E_td[shadows] = 0.0
+        return factor * E_td + eed
 
-        # Create triangle collection with colors
+    def display(self, source: vec3, irradiances=None, ax=None, vmin=0, vmax=1000, cmap_name="inferno"):
+        if ax is None:
+            fig = plt.figure(figsize=(10, 8))
+            ax = fig.add_subplot(111, projection="3d")
+        else:
+            fig = ax.figure
+    
+        # Build triangle vertices: shape (N, 3, 3)
         verts = [[self.vertices[t[0]], self.vertices[t[1]], self.vertices[t[2]]] for t in self.triangles]
-        face_colors = ['#3a404a' if is_shadow else '#d8dce3' for is_shadow in shadows]
-        collection = Poly3DCollection(verts,
-                                       edgecolors='k', linewidths=0.1, alpha=0.9, facecolors=face_colors)
-        ax.add_collection(collection)
     
-        # Display light source
-        ax.scatter(*[source.x, source.y, source.z], color='yellow', marker='*', edgecolors='black', linewidths=2)
+        if irradiances is not None:
+            # Color smoothly according to calibrated irradiance (W/m²)
+            norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+            cmap = plt.get_cmap(cmap_name)
+            face_colors = cmap(norm(irradiances))
     
-        # Set axis limits with equal scales (based on all plotted data)
-        # set_axes_equal(ax)
+            # Add colorbar (only once if animating)
+            sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+            sm.set_array([])
+            fig.colorbar(sm, ax=ax, shrink=0.6, pad=0.08, label="Irradiance (W/m²)")
+        else:
+            # Fallback binary shadow coloring
+            shadows = self.compute_shadows(source)
+            face_colors = ['#3a404a' if is_shadow else '#d8dce3' for is_shadow in shadows]
+    
+        # Use edgecolors='none' so dense meshes/shadows don't turn black
+        collection = Poly3DCollection(
+            verts,
+            facecolors=face_colors,
+            edgecolors='none',
+            linewidths=0,
+            alpha=1.0
+        )
+        ax.add_collection3d(collection)
+    
+        # IMPORTANT (Slide 6): Do NOT scatter the sun when source is at 1.5e11 m!
+        # Keep axis limits tightly fitted to self.vertices
+        ax.set_xlim(self.vertices[:, 0].min(), self.vertices[:, 0].max())
+        ax.set_ylim(self.vertices[:, 1].min(), self.vertices[:, 1].max())
+        ax.set_zlim(0, self.vertices[:, 2].max())
+        ax.set_box_aspect([
+            self.vertices[:, 0].max() - self.vertices[:, 0].min(),
+            self.vertices[:, 1].max() - self.vertices[:, 1].min(),
+            self.vertices[:, 2].max()
+        ])
+        return ax
+
 
     @staticmethod
     def _load_array(filepath: str | Path) -> np.ndarray:

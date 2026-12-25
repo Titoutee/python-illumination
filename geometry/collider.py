@@ -8,8 +8,8 @@ from dataclasses import dataclass
 class Collider:
     mesh: Mesh | None = None
 
-    def display(self, source, ax=None):
-        self.mesh.display(source, ax)
+    def display(self, source, irradiances, ax=None):
+        self.mesh.display(source, ax, irradiances)
 
     @abstractmethod
     def intersect(self, ray_origin, ray_direction):
@@ -19,3 +19,6 @@ class Collider:
         """Tesselle le collider en utilisant la résolution spécifiée"""
         if self.mesh is not None:
             self.mesh = self.mesh.tessellate(resolution)
+
+    def eclairement(self, source, eeg, eed):
+        return self.mesh.eclairement(source, eeg, eed)
