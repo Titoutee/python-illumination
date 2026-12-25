@@ -13,7 +13,7 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 
-# 1. Load the weather file directly from the zip (or extracted .txt path)
+
 df = pd.read_csv(
     "meteo.txt",
     sep=r"\s+",
@@ -22,10 +22,8 @@ df = pd.read_csv(
     na_values=[-99, -99.0] # Automatically convert -99 error flags to NaN
 )
 
-# 2. Combine Date and Time into a proper datetime column (ENTPE uses MM/DD/YYYY)
 df["datetime"] = pd.to_datetime(df["Date"] + " " + df["Time"], format="%m/%d/%Y %H:%M")
 
-# 3. Filter for a single day (e.g., July 15, 2025)
 day_df = df[(df["Alts"] > 55) & (df["Eeg"] >= 0) & (df["Eed"] >= 0)]
 
 def sun_xyz_from_weather(alts_deg: float, azis_deg: float, dist: float = 1.496e11) -> np.ndarray:
@@ -60,7 +58,7 @@ if __name__ == "__main__":
     eeg = row["Eeg"]
     eed = row["Eed"]
             
-    solar_dt = dt - pd.Timedelta(hours=1)  # Adjust for solar time if needed
+    solar_dt = dt - pd.Timedelta(hours=1) # UTC + 1
     day = [solar_dt.day, solar_dt.month, solar_dt.year]
     hour = [solar_dt.hour, solar_dt.minute]
     sunxyz = sun_xyz_from_weather(row["Alts"], row["Azis"])
